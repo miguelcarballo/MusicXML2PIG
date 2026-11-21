@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert MuseScore-exported MusicXML into PIG-compatible fingering TXT files.
+"""Convert MusicXML into PIG-compatible fingering TXT files.
 
 The converter uses music21 as the primary MusicXML compatibility check, then
 reads selected raw MusicXML tags that music21 may normalize away, notably
@@ -11,14 +11,18 @@ python3 convert_musicxml_to_pig.py --input_dir data/musicxml --output_dir data/p
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from music21 import converter, duration
+
+from batch_outputs import OutputNames
 
 
 FINGER_RE = re.compile(r"^[1-5](?:_[1-5])?$")
@@ -35,7 +39,7 @@ class ConverterOptions:
     default_on_velocity: int = 64
     default_off_velocity: int = 64
     validate_only: bool = False
-    missing_fingering: str = "skip"
+    missing_fingering: str = "zero"
 
 
 @dataclass
@@ -56,6 +60,8 @@ class RawMusicXMLNote:
     is_rest: bool
     is_chord_note: bool
     measure_number: str
+    dynamics: str | None = None
+    end_dynamics: str | None = None
 
 
 @dataclass
@@ -98,6 +104,8 @@ class ValidationReport:
     tempo_used: float | None = None
     tempo_source: str = "unknown"
     details: list[str] = field(default_factory=list)
+    output_stem: str | None = None
+    output_written: bool = False
 
     def add_detail(self, message: str) -> None:
         """Record one validation detail line."""
@@ -178,13 +186,31 @@ class MusicXMLTagHelper:
         return [child for child in element.iter() if cls.tag_name(child) == name]
 
 
+def read_musicxml_root(path: Path) -> ET.Element:
+    """Read plain MusicXML or the primary score in an MXL archive."""
+
+    if path.suffix.lower() != ".mxl":
+        return ET.parse(path).getroot()
+
+    with zipfile.ZipFile(path) as archive:
+        try:
+            container = ET.fromstring(archive.read("META-INF/container.xml"))
+            rootfiles = MusicXMLTagHelper.descendants_named(container, "rootfile")
+            if not rootfiles or not rootfiles[0].get("full-path"):
+                raise ValueError("MXL container does not identify a primary score.")
+            with archive.open(rootfiles[0].attrib["full-path"]) as score:
+                return ET.parse(score).getroot()
+        except KeyError as exc:
+            raise ValueError(f"MXL archive is missing a required file: {exc}") from exc
+
+
 class MusicXMLTempoExtractor:
     """Extract a practical conversion tempo from MusicXML."""
 
     def extract_first_tempo(self, path: Path) -> float | None:
         """Return the first positive tempo found in the MusicXML file."""
 
-        root = ET.parse(path).getroot()
+        root = read_musicxml_root(path)
         sound_tempo = self._extract_sound_tempo(root)
         if sound_tempo is not None:
             return sound_tempo
@@ -231,8 +257,7 @@ class MusicXMLScoreParser:
     def parse(self, path: Path) -> list[RawMusicXMLNote]:
         """Parse a MusicXML file into raw note events."""
 
-        tree = ET.parse(path)
-        root = tree.getroot()
+        root = read_musicxml_root(path)
         part_names = self._read_part_names(root)
         notes: list[RawMusicXMLNote] = []
 
@@ -366,6 +391,8 @@ class MusicXMLScoreParser:
             is_rest=is_rest,
             is_chord_note=is_chord_note,
             measure_number=measure_number,
+            dynamics=note_element.get("dynamics"),
+            end_dynamics=note_element.get("end-dynamics"),
         )
 
     def _read_divisions(self, attributes: ET.Element, current: float) -> float:
@@ -462,41 +489,56 @@ class PigFingeringConverter:
         input_files = sorted(
             path
             for path in self.options.input_dir.iterdir()
-            if path.is_file() and path.suffix.lower() in {".musicxml", ".xml"}
+            if path.is_file() and path.suffix.lower() in {".musicxml", ".xml", ".mxl"}
         )
         reports: list[ValidationReport] = []
+        names = OutputNames()
         for input_file in input_files:
-            reports.append(self.convert_file(input_file))
+            reports.append(self.convert_file(input_file, names.allocate(input_file.stem)))
         return reports
 
-    def convert_file(self, input_file: Path) -> ValidationReport:
+    def convert_file(self, input_file: Path, output_stem: str | None = None) -> ValidationReport:
         """Convert one MusicXML file and write its TXT/report artifacts."""
 
-        report = ValidationReport(source_file=input_file)
+        report = ValidationReport(source_file=input_file, output_stem=output_stem or input_file.stem)
         try:
-            converter.parse(str(input_file))
+            root = read_musicxml_root(input_file)
+            # Validate velocities ourselves so malformed values cannot make
+            # music21 reject an otherwise usable score. Raw readers below
+            # still read the original attributes from the source file.
+            for note in MusicXMLTagHelper.descendants_named(root, "note"):
+                note.attrib.pop("dynamics", None)
+                note.attrib.pop("end-dynamics", None)
+            converter.parseData(ET.tostring(root, encoding="unicode"), format="musicxml")
         except Exception as exc:  # pragma: no cover - exact music21 errors vary.
             report.add_detail(f"music21 parse error: {exc}")
             self._write_report(input_file, report)
             return report
 
-        tempo = self._resolve_tempo(input_file, report)
+        try:
+            tempo = self._resolve_tempo(input_file, report)
+            raw_notes = self.parser.parse(input_file)
+        except (ET.ParseError, ValueError, OSError, zipfile.BadZipFile) as exc:
+            report.add_detail(f"MusicXML read error: {exc}")
+            self._write_report(input_file, report)
+            return report
         seconds_per_quarter = 60.0 / tempo
 
-        raw_notes = self.parser.parse(input_file)
         pig_notes = self._convert_notes(raw_notes, report, seconds_per_quarter)
         pig_notes.sort(key=lambda item: item.sort_key)
 
-        for index, pig_note in enumerate(pig_notes, start=1):
-            pig_note.note_id = f"N{index:06d}"
+        for index, pig_note in enumerate(pig_notes):
+            pig_note.note_id = str(index)
 
         report.converted_notes = len(pig_notes)
         if not self.options.validate_only:
-            output_file = self.options.output_dir / f"{input_file.stem}.txt"
+            output_file = self.options.output_dir / f"{report.output_stem or input_file.stem}.txt"
             output_file.write_text(
                 "".join(f"{pig_note.to_line()}\n" for pig_note in pig_notes),
                 encoding="utf-8",
             )
+
+            report.output_written = True
 
         self._write_report(input_file, report)
         return report
@@ -552,8 +594,14 @@ class PigFingeringConverter:
                     onset_time=onset,
                     offset_time=offset,
                     spelled_pitch=raw_note.pitch_name,
-                    onset_velocity=self.options.default_on_velocity,
-                    offset_velocity=self.options.default_off_velocity,
+                    onset_velocity=self._note_velocity(
+                        raw_note.dynamics, self.options.default_on_velocity,
+                        "dynamics", raw_note, report,
+                    ),
+                    offset_velocity=self._note_velocity(
+                        raw_note.end_dynamics, self.options.default_off_velocity,
+                        "end-dynamics", raw_note, report,
+                    ),
                     channel=channel,
                     finger_number=finger,
                     sort_key=(onset, channel, raw_note.midi_pitch, raw_note.source_index),
@@ -561,6 +609,26 @@ class PigFingeringConverter:
             )
 
         return pig_notes
+
+    def _note_velocity(
+        self, value: str | None, default: int, attribute: str,
+        note: RawMusicXMLNote, report: ValidationReport,
+    ) -> int:
+        """Convert a percentage of forte (90) to a rounded MIDI velocity."""
+
+        if value is None:
+            return default
+        try:
+            percent = float(value)
+            if not math.isfinite(percent) or percent < 0:
+                raise ValueError("expected a finite non-negative percentage")
+        except ValueError:
+            report.add_detail(self._note_detail(
+                note, f"invalid {attribute} {value!r}; used velocity default {default}",
+            ))
+            return default
+        # Round halves upward and keep the required MIDI range, including zero.
+        return math.floor(min(127.0, percent * 0.9) + 0.5)
 
     def _channel_for(
         self, raw_note: RawMusicXMLNote, report: ValidationReport
@@ -611,7 +679,7 @@ class PigFingeringConverter:
         if not FINGER_RE.match(label):
             report.invalid_finger_labels += 1
             report.add_detail(self._note_detail(raw_note, f"invalid fingering {label!r}"))
-            return None
+            return "0" if self.options.missing_fingering == "zero" else None
 
         if "_" in label:
             report.substitutions_detected += 1
@@ -621,7 +689,7 @@ class PigFingeringConverter:
         return "_".join(f"-{finger}" for finger in label.split("_"))
 
     def _write_report(self, input_file: Path, report: ValidationReport) -> None:
-        report_file = self.options.output_dir / f"{input_file.stem}.validation.txt"
+        report_file = self.options.output_dir / f"{report.output_stem or input_file.stem}.validation.txt"
         report_file.write_text(report.to_text(), encoding="utf-8")
 
     def _note_detail(self, raw_note: RawMusicXMLNote, message: str) -> str:
@@ -638,7 +706,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         description=(
-            "Convert MuseScore-exported MusicXML files into PIG-compatible "
+            "Convert MusicXML files into PIG-compatible "
             "piano fingering TXT files."
         )
     )
@@ -656,14 +724,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=120.0,
         help="Tempo to use when MusicXML has no readable tempo and --tempo is omitted.",
     )
-    parser.add_argument("--default_on_velocity", type=int, default=64)
-    parser.add_argument("--default_off_velocity", type=int, default=64)
+    parser.add_argument("--default_on_velocity", type=int, default=64,
+                        help="Onset velocity when a note has no valid dynamics attribute (default: 64).")
+    parser.add_argument("--default_off_velocity", type=int, default=64,
+                        help="Release velocity when a note has no valid end-dynamics attribute (default: 64).")
     parser.add_argument("--validate_only", action="store_true")
     parser.add_argument(
         "--missing_fingering",
         choices=("skip", "zero"),
-        default="skip",
-        help="Skip notes missing fingering, or output them with finger_number=0.",
+        default="zero",
+        help="Skip notes with missing or invalid fingering, or keep them with finger_number=0 (default).",
     )
     return parser
 

@@ -8,9 +8,7 @@ import os
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from flask import (
     Flask,
@@ -24,59 +22,17 @@ from flask import (
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
+from batch_outputs import OutputNames, write_zip
+from web_results import WebArtifact, WebFileResult, WebJobResult
+
 from convert_and_visualize import MusicXMLToPigPipeline, PipelineOptions
 from visualize_pig_txt import PigVisualizationTool, VisualizationOptions
 
 
-ALLOWED_MUSICXML_EXTENSIONS = {".musicxml", ".xml"}
+ALLOWED_MUSICXML_EXTENSIONS = {".musicxml", ".xml", ".mxl"}
 ALLOWED_PIG_EXTENSIONS = {".txt"}
 DEFAULT_MAX_CONTENT_LENGTH = 20 * 1024 * 1024
 DEFAULT_JOB_RETENTION_HOURS = 24.0
-
-
-@dataclass(frozen=True)
-class WebArtifact:
-    """One downloadable or embeddable file produced by a web job."""
-
-    label: str
-    relative_path: str
-    kind: str
-
-
-@dataclass(frozen=True)
-class WebJobResult:
-    """Metadata written after a successful web job."""
-
-    job_id: str
-    title: str
-    mode: str
-    summary: str
-    preview_path: str | None
-    artifacts: list[WebArtifact]
-    warnings: list[str]
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "job_id": self.job_id,
-            "title": self.title,
-            "mode": self.mode,
-            "summary": self.summary,
-            "preview_path": self.preview_path,
-            "artifacts": [artifact.__dict__ for artifact in self.artifacts],
-            "warnings": self.warnings,
-        }
-
-    @classmethod
-    def from_json(cls, data: dict[str, Any]) -> "WebJobResult":
-        return cls(
-            job_id=data["job_id"],
-            title=data["title"],
-            mode=data["mode"],
-            summary=data["summary"],
-            preview_path=data.get("preview_path"),
-            artifacts=[WebArtifact(**artifact) for artifact in data.get("artifacts", [])],
-            warnings=list(data.get("warnings", [])),
-        )
 
 
 class WebJobService:
@@ -104,50 +60,101 @@ class WebJobService:
                 # A cleanup failure should not block a user's conversion job.
                 continue
 
-    def convert_musicxml(self, upload: FileStorage, form: dict[str, str]) -> WebJobResult:
-        """Run the full MusicXML -> PIG -> HTML pipeline for one uploaded file."""
+    def convert_musicxml(
+        self, uploads: FileStorage | list[FileStorage], form: dict[str, str]
+    ) -> WebJobResult:
+        """Convert uploads independently and collect a batch with ZIP downloads."""
 
+        if not isinstance(uploads, list):
+            uploads = [uploads] if uploads else []
+        if not uploads or not any(upload.filename for upload in uploads):
+            raise ValueError("Please choose one or more files to upload.")
         job_id, job_dir = self._create_job_dir()
         input_dir = job_dir / "input_musicxml"
         output_dir = job_dir / "output"
         input_dir.mkdir(parents=True, exist_ok=True)
-        source_file = self._save_upload(upload, input_dir, ALLOWED_MUSICXML_EXTENSIONS)
-
-        options = PipelineOptions(
-            input_dir=input_dir,
-            output_dir=output_dir,
+        settings = dict(
             tempo=self._optional_float(form.get("tempo")),
             fallback_tempo=self._float_or_default(form.get("fallback_tempo"), 120.0),
             default_on_velocity=self._int_or_default(form.get("default_on_velocity"), 64),
             default_off_velocity=self._int_or_default(form.get("default_off_velocity"), 64),
-            missing_fingering=form.get("missing_fingering", "skip"),
+            missing_fingering=form.get("missing_fingering", "zero"),
             make_midi=form.get("midi") == "on",
         )
-        result = MusicXMLToPigPipeline(options).run()
-        artifacts = self._pipeline_artifacts(job_dir, source_file.stem, options.make_midi)
-        preview = self._first_existing(
-            job_dir,
-            [f"output/visualizations/{source_file.stem}.html"],
-        )
-        summary = (
-            f"Converted {result.converted_notes} note(s) from {source_file.name}; "
-            f"visualized {result.visualized_files} file(s)."
-        )
-        warnings = list(result.skipped_visualizations)
-        if result.visualization_warnings:
-            warnings.append(f"Visualization warnings: {result.visualization_warnings}")
+        names = OutputNames()
+        files = [
+            self._convert_musicxml_upload(upload, index, input_dir, output_dir, job_dir, names, settings)
+            for index, upload in enumerate(uploads, start=1)
+        ]
 
-        return self._write_result(
-            job_dir,
-            WebJobResult(
-                job_id=job_id,
-                title=f"MusicXML conversion: {source_file.name}",
-                mode="musicxml",
-                summary=summary,
-                preview_path=preview,
-                artifacts=artifacts,
-                warnings=warnings,
-            ),
+        artifacts = [artifact for file in files for artifact in file.artifacts]
+        pig_files = [job_dir / a.relative_path for a in artifacts if a.label == "PIG TXT"]
+        bundles: list[WebArtifact] = []
+        if pig_files:
+            write_zip(job_dir / "pig_txt.zip", pig_files)
+            bundles.append(WebArtifact("Download all PIG TXT", "pig_txt.zip", "zip"))
+        if artifacts:
+            write_zip(job_dir / "all_results.zip", [job_dir / a.relative_path for a in artifacts], output_dir)
+            bundles.append(WebArtifact("Download all results", "all_results.zip", "zip"))
+        notes = sum(file.notes for file in files)
+        visualized = sum(file.preview_path is not None for file in files)
+        if len(files) == 1:
+            title = f"MusicXML conversion: {files[0].source_name}"
+            summary = f"Converted {notes} note(s) from {files[0].source_name}; visualized {visualized} file(s)."
+        else:
+            title = f"MusicXML conversion: {len(files)} files"
+            failed = sum(file.status == "Failed" for file in files)
+            summary = f"Processed {len(files)} files; converted {notes} notes; {failed} failed."
+        return self._write_result(job_dir, WebJobResult(
+            job_id=job_id, title=title, mode="musicxml", summary=summary,
+            preview_path=next((file.preview_path for file in files if file.preview_path), None),
+            artifacts=artifacts,
+            warnings=[f"{f.source_name}: {f.message}" for f in files if f.message]
+            if len(files) == 1 else [],
+            files=files, bundles=bundles,
+        ))
+
+    def _convert_musicxml_upload(
+        self, upload: FileStorage, index: int, input_dir: Path, output_dir: Path,
+        job_dir: Path, names: OutputNames, settings: dict,
+    ) -> WebFileResult:
+        """Run one score and retain a readable result even when conversion fails."""
+
+        source_name = upload.filename or "Unnamed file"
+        artifacts: list[WebArtifact] = []
+        preview = None
+        notes = 0
+        output_name = ""
+        try:
+            # A separate input directory lets each file finish or fail independently.
+            file_input = input_dir / str(index)
+            file_input.mkdir()
+            source = self._save_upload(upload, file_input, ALLOWED_MUSICXML_EXTENSIONS)
+            stem = names.allocate(source.stem)
+            renamed = source.with_name(stem + source.suffix)
+            if renamed != source:
+                source.rename(renamed)
+            output_name = stem + ".txt"
+            result = MusicXMLToPigPipeline(PipelineOptions(
+                input_dir=file_input, output_dir=output_dir, **settings,
+            )).run()
+            report = result.reports[0]
+            notes = report.converted_notes
+            artifacts = self._pipeline_artifacts(job_dir, stem, settings["make_midi"])
+            preview = self._first_existing(job_dir, [f"output/visualizations/{stem}.html"])
+            has_txt = any(a.label == "PIG TXT" for a in artifacts)
+            status = "Converted" if notes else ("No converted notes" if has_txt else "Failed")
+            messages = report.details + result.skipped_visualizations
+            if result.visualization_warnings:
+                messages.append(f"{result.visualization_warnings} visualization warning(s)")
+            if messages and notes:
+                status = "Converted with warnings"
+            message = "; ".join(messages)
+        except Exception as exc:
+            status = "Failed"
+            message = str(exc)
+        return WebFileResult(
+            source_name, output_name, status, notes, artifacts, preview, message,
         )
 
     def visualize_pig(self, upload: FileStorage, form: dict[str, str]) -> WebJobResult:
@@ -304,7 +311,7 @@ def create_app(storage_root: Path | None = None) -> Flask:
     @app.post("/convert-musicxml")
     def convert_musicxml():
         try:
-            result = service.convert_musicxml(request.files.get("musicxml_file"), request.form)
+            result = service.convert_musicxml(request.files.getlist("musicxml_file"), request.form)
         except Exception as exc:
             return render_template("index.html", error=str(exc)), 400
         return redirect(url_for("job_result", job_id=result.job_id))
@@ -322,7 +329,16 @@ def create_app(storage_root: Path | None = None) -> Flask:
         result = service.load_result(job_id)
         if result is None:
             abort(404)
-        return render_template("result.html", result=result)
+        preview_path = result.preview_path
+        selected_score = None
+        if result.files:
+            available = [i for i, file in enumerate(result.files) if file.preview_path]
+            selected_score = request.args.get("score", type=int)
+            if selected_score not in available:
+                selected_score = available[0] if available else None
+            preview_path = result.files[selected_score].preview_path if selected_score is not None else None
+        return render_template("result.html", result=result,
+                               preview_path=preview_path, selected_score=selected_score)
 
     @app.get("/jobs/<job_id>/files/<path:relative_path>")
     def job_file(job_id: str, relative_path: str):

@@ -39,7 +39,7 @@ class TemplateRenderer:
         items.append(
             '<div class="legend-item">'
             '<div class="legend-color" style="background:#808080;"></div>'
-            "<span>Missing fingering</span>"
+            "<span>Unknown fingering</span>"
             "</div>"
         )
         return "".join(items)

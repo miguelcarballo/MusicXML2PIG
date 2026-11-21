@@ -21,6 +21,7 @@ from convert_musicxml_to_pig import (
     ValidationReport,
     validate_options as validate_converter_options,
 )
+from batch_outputs import write_zip
 from visualize_pig_txt import PigVisualizationTool, VisualizationOptions
 
 
@@ -34,7 +35,7 @@ class PipelineOptions:
     fallback_tempo: float = 120.0
     default_on_velocity: int = 64
     default_off_velocity: int = 64
-    missing_fingering: str = "skip"
+    missing_fingering: str = "zero"
     validate_only: bool = False
     make_midi: bool = False
     make_html: bool = True
@@ -96,8 +97,8 @@ class MusicXMLToPigPipeline:
 
         self.options.visualization_dir.mkdir(parents=True, exist_ok=True)
         for report in reports:
-            pig_txt = self.options.pig_txt_dir / f"{report.source_file.stem}.txt"
-            if not pig_txt.exists():
+            pig_txt = self.options.pig_txt_dir / f"{report.output_stem or report.source_file.stem}.txt"
+            if not report.output_written or not pig_txt.exists():
                 result.skipped_visualizations.append(
                     f"{report.source_file.name}: no PIG TXT file was created"
                 )
@@ -108,14 +109,19 @@ class MusicXMLToPigPipeline:
                 )
                 continue
 
-            visualization = PigVisualizationTool(
+            visualizer = PigVisualizationTool(
                 VisualizationOptions(
                     input_file=pig_txt,
                     output_dir=self.options.visualization_dir,
                     make_midi=self.options.make_midi,
                     make_html=self.options.make_html,
                 )
-            ).run()
+            )
+            try:
+                visualization = visualizer.run()
+            except Exception as exc:
+                result.skipped_visualizations.append(f"{report.source_file.name}: visualization failed: {exc}")
+                continue
             result.visualized_files += 1
             result.visualization_warnings += len(visualization.warnings)
 
@@ -152,14 +158,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--missing_fingering",
         choices=("skip", "zero"),
-        default="skip",
-        help="Skip notes missing fingering, or output them with finger_number=0.",
+        default="zero",
+        help="Skip notes with missing or invalid fingering, or keep them with finger_number=0 (default).",
     )
     parser.add_argument(
         "--validate_only",
         action="store_true",
         help="Write validation reports only; skip TXT and visualization outputs.",
     )
+    parser.add_argument("--zip", action="store_true", dest="bundle_txt",
+                        help="Also bundle all converted PIG TXT files into output/pig_txt.zip.")
     parser.add_argument("--midi", action="store_true", help="Also write .mid files.")
     parser.add_argument("--no_html", action="store_true", help="Do not write piano-roll HTML files.")
     return parser
@@ -192,6 +200,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         validate_pipeline_options(options)
         result = MusicXMLToPigPipeline(options).run()
+        if args.bundle_txt and not options.validate_only:
+            files = [options.pig_txt_dir / f"{r.output_stem or r.source_file.stem}.txt"
+                     for r in result.reports if r.output_written]
+            files = [path for path in files if path.exists()]
+            if files:
+                write_zip(options.output_dir / "pig_txt.zip", files)
+                print(f"All PIG TXT: {options.output_dir / 'pig_txt.zip'}")
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

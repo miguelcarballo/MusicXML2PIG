@@ -7,37 +7,84 @@
         <h1>{{ result.title }}</h1>
         <p>{{ result.summary }}</p>
     </div>
-    <a class="secondary-link" href="{{ url_for('index') }}">Run another file</a>
+    <a class="secondary-link" href="{{ url_for('index') }}">Back to home</a>
 </section>
+
+{% if result.bundles %}
+<section class="downloads">
+    <h2>Download files</h2>
+    <p class="download-copy">PIG TXT includes one file per score. All results also includes validation reports, piano rolls, and any MIDI files.</p>
+    <div class="bundle-actions">
+        {% for artifact in result.bundles %}
+        <a class="secondary-link" href="{{ url_for('job_file', job_id=result.job_id, relative_path=artifact.relative_path, download='1') }}">{{ artifact.label }} (ZIP)</a>
+        {% endfor %}
+    </div>
+</section>
+{% endif %}
 
 {% if result.warnings %}
 <section class="warning-box">
     <h2>Warnings</h2>
-    {% for warning in result.warnings %}
-    <p>{{ warning }}</p>
-    {% endfor %}
+    {% for warning in result.warnings %}<p>{{ warning }}</p>{% endfor %}
 </section>
 {% endif %}
 
+{% if result.files|length > 1 %}
 <section class="downloads">
-    <h2>Artifacts</h2>
+    <h2>Results by score</h2>
+    <div class="table-scroll">
+        <table class="score-table">
+            <thead><tr><th scope="col">File</th><th scope="col">Result</th><th scope="col">Notes</th><th scope="col">Downloads</th></tr></thead>
+            <tbody>
+            {% for file in result.files %}
+            <tr>
+                <td>{{ file.source_name }}{% if file.output_name and file.output_name != file.source_name.rsplit('.', 1)[0] ~ '.txt' %}<small>Saved as {{ file.output_name }}</small>{% endif %}</td>
+                <td>{{ file.status }}{% if file.message %}<details><summary>Details</summary><p>{{ file.message }}</p></details>{% endif %}</td>
+                <td>{{ file.notes }}</td>
+                <td>
+                    {% if file.preview_path %}<a href="{{ url_for('job_result', job_id=result.job_id, score=loop.index0) }}#verifier">Preview</a>{% endif %}
+                    {% for artifact in file.artifacts %}
+                    <a href="{{ url_for('job_file', job_id=result.job_id, relative_path=artifact.relative_path, download='1') }}">{{ artifact.label }}</a>
+                    {% endfor %}
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% else %}
+<section class="downloads">
+    <h2>Individual files</h2>
     <div class="download-grid">
         {% for artifact in result.artifacts %}
         <a class="download-card" href="{{ url_for('job_file', job_id=result.job_id, relative_path=artifact.relative_path, download='1') }}">
-            <span>{{ artifact.label }}</span>
-            <small>{{ artifact.relative_path }}</small>
+            <span>{{ artifact.label }}</span><small>{{ artifact.relative_path }}</small>
         </a>
         {% endfor %}
     </div>
 </section>
+{% endif %}
 
-{% if result.preview_path %}
-<section class="viewer-section">
+{% if preview_path %}
+<section class="viewer-section" id="verifier">
     <div class="viewer-heading">
         <h2>Piano-roll verifier</h2>
-        <a href="{{ url_for('job_file', job_id=result.job_id, relative_path=result.preview_path) }}" target="_blank" rel="noreferrer">Open full page</a>
+        <a href="{{ url_for('job_file', job_id=result.job_id, relative_path=preview_path) }}" target="_blank" rel="noreferrer">Open full page</a>
     </div>
-    <iframe class="piano-frame" src="{{ url_for('job_file', job_id=result.job_id, relative_path=result.preview_path) }}" title="Piano-roll verifier"></iframe>
+    {% if result.files|length > 1 %}
+    <form class="preview-selector" method="get" action="{{ url_for('job_result', job_id=result.job_id) }}#verifier">
+        <label class="field" for="score-select">Score to preview
+            <select name="score" id="score-select">
+                {% for file in result.files %}{% if file.preview_path %}
+                <option value="{{ loop.index0 }}" {% if loop.index0 == selected_score %}selected{% endif %}>{{ file.source_name }}{% if file.output_name != file.source_name.rsplit('.', 1)[0] ~ '.txt' %} ({{ file.output_name }}){% endif %}</option>
+                {% endif %}{% endfor %}
+            </select>
+        </label>
+        <button type="submit">Show score</button>
+    </form>
+    {% endif %}
+    <iframe class="piano-frame" src="{{ url_for('job_file', job_id=result.job_id, relative_path=preview_path) }}" title="Piano-roll verifier"></iframe>
 </section>
 {% endif %}
 {% endblock %}

@@ -3,10 +3,10 @@
 {% block content %}
 <section class="intro">
     <div>
-        <p class="eyebrow">PIG dataset preparation</p>
-        <h1>Convert MusicXML fingerings and verify them visually.</h1>
+        <h1>MusicXML2PIG</h1>
+        <p class="intro-subtitle">Piano fingering data tool</p>
     </div>
-    <p class="intro-copy">Upload a MuseScore MusicXML export to create PIG TXT files, validation reports, and an embedded piano roll. Or upload an existing PIG TXT file just to inspect it.</p>
+    <p class="intro-copy">MusicXML2PIG converts note events and fingering annotations from MusicXML files into text files compatible with the Piano Fingering (PIG) Dataset format. Conversion also produces validation reports and piano-roll visualizations. Existing PIG-format text files can be visualized independently.</p>
 </section>
 
 {% if error %}
@@ -14,16 +14,11 @@
 {% endif %}
 
 <section class="format-note" aria-labelledby="pig-format-title">
-    <div>
-        <p class="eyebrow">Output format</p>
-        <h2 id="pig-format-title">PIG TXT stores one note per line.</h2>
-    </div>
+    <h2 id="pig-format-title">Output format</h2>
     <div class="format-copy">
-        <p>This version writes the eight-column PIG fingering format:</p>
+        <p>Each line represents one note in the eight-column PIG Dataset text format:</p>
         <code>note_id onset_time offset_time spelled_pitch onset_velocity offset_velocity channel finger_number</code>
-        <p>Right-hand finger numbers are positive and left-hand finger numbers are negative. The piano-roll verifier preserves these signs so the hand remains visible alongside the finger color.</p>
-        <p>The velocity columns are required by the format. MuseScore MusicXML usually does not include real per-note performance velocities, so this tool uses neutral defaults unless better data is available later.</p>
-        <p class="reference-link">Reference: <a href="https://beam.kisarazu.ac.jp/~saito/research/PianoFingeringDataset/" target="_blank" rel="noopener noreferrer">PIG Dataset website</a></p>
+        <p class="reference-link"><a href="https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/" target="_blank" rel="noopener noreferrer">About the PIG Dataset ↗</a></p>
     </div>
 </section>
 
@@ -32,20 +27,21 @@
         <div class="panel-heading">
             <span class="panel-number">01</span>
             <div>
-                <h2>MusicXML to PIG + verifier</h2>
-                <p>Creates PIG TXT, validation report, and piano-roll HTML.</p>
+                <h2>MusicXML to PIG-format TXT</h2>
+                <p>Creates a compatible TXT file, validation report, and piano-roll HTML.</p>
             </div>
         </div>
 
         <label class="field">
-            <span>MusicXML file</span>
-            <input type="file" name="musicxml_file" accept=".musicxml,.xml" required>
+            <span>MusicXML files (.musicxml, .xml, or .mxl)</span>
+            <input type="file" name="musicxml_file" accept=".musicxml,.xml,.mxl" multiple required>
+            <small class="field-hint">Choose one or many files. Download all converted PIG TXT files together as a ZIP.</small>
         </label>
 
         <details class="advanced-options">
             <summary>Advanced defaults</summary>
             <div class="advanced-body">
-                <p class="advanced-copy">Most MuseScore exports can use these as-is. They are only used when the MusicXML does not provide enough information, or when you intentionally want to override the file.</p>
+                <p class="advanced-copy">These settings apply to all selected files. Tempo is detected separately for each file unless an override is set.</p>
 
                 <div class="field-row">
                     <label class="field">
@@ -64,22 +60,22 @@
                     <label class="field">
                         <span>Default onset velocity</span>
                         <input type="number" min="0" max="127" name="default_on_velocity" value="64">
-                        <small class="field-hint">PIG requires this field; MuseScore MusicXML usually does not include real per-note performance velocities.</small>
+                        <small class="field-hint">Used only when a note has no valid onset velocity. Source note values take priority.</small>
                     </label>
                     <label class="field">
                         <span>Default offset velocity</span>
                         <input type="number" min="0" max="127" name="default_off_velocity" value="64">
-                        <small class="field-hint">Written as a neutral MIDI-like value when no release velocity exists.</small>
+                        <small class="field-hint">Used only when a note has no valid release velocity. Source note values take priority.</small>
                     </label>
                 </div>
 
                 <label class="field">
-                    <span>Missing fingering</span>
+                    <span>Missing or invalid fingering</span>
                     <select name="missing_fingering">
-                        <option value="skip">Skip note</option>
                         <option value="zero">Keep note with finger 0</option>
+                        <option value="skip">Skip note</option>
                     </select>
-                    <small class="field-hint">Skipped notes are still listed in the validation report.</small>
+                    <small class="field-hint">Finger 0 means unknown. Missing and invalid fingerings are listed separately in the validation report.</small>
                 </label>
             </div>
         </details>
@@ -97,7 +93,7 @@
             <span class="panel-number">02</span>
             <div>
                 <h2>PIG TXT visualizer</h2>
-                <p>Use this when you already have a PIG-compatible TXT file.</p>
+                <p>Visualizes an existing PIG-compatible TXT file.</p>
             </div>
         </div>
 
