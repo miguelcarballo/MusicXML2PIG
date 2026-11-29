@@ -74,14 +74,14 @@
     </div>
     {% if result.files|length > 1 %}
     <form class="preview-selector" method="get" action="{{ url_for('job_result', job_id=result.job_id) }}#verifier">
-        <label class="field" for="score-select">Score to preview
+        <label class="field" for="score-select">File to preview
             <select name="score" id="score-select">
                 {% for file in result.files %}{% if file.preview_path %}
                 <option value="{{ loop.index0 }}" {% if loop.index0 == selected_score %}selected{% endif %}>{{ file.source_name }}{% if file.output_name != file.source_name.rsplit('.', 1)[0] ~ '.txt' %} ({{ file.output_name }}){% endif %}</option>
                 {% endif %}{% endfor %}
             </select>
         </label>
-        <button type="submit">Show score</button>
+        <button type="submit">Show piano roll</button>
     </form>
     {% endif %}
     <iframe class="piano-frame" src="{{ url_for('job_file', job_id=result.job_id, relative_path=preview_path) }}" title="Piano-roll verifier"></iframe>

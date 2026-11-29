@@ -2,6 +2,9 @@
 
 This tool converts MusicXML files into symbolic piano
 fingering TXT files compatible with the PIG Dataset fingering text format.
+Explicitly tied, contiguous notes of the same pitch, part, staff, and voice
+are combined into one sustained event, retaining the starting note's fingering.
+Unmatched ties and differing continuation fingerings are listed in the validation report.
 "Symbolic" means the converter works with score-level note events, pitch
 spellings, timings, staff/hand assignment, and fingering labels rather than
 audio or expressive MIDI performance data.
@@ -14,6 +17,10 @@ piano-roll preview after conversion. The MuseScore instructions below are
 one example of preparing a score.
 
 PIG Dataset reference: https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/
+
+Converted files use the `_fingering.txt` suffix (for example,
+`example.musicxml` becomes `example_fingering.txt`). An existing `_fingering`
+suffix is not repeated. Validation reports remain separate.
 
 Each output note line has exactly eight whitespace-separated fields:
 
@@ -59,6 +66,32 @@ Use Python 3. Required Python packages are listed in `requirements.txt`.
 ```bash
 python3 -m pip install -r requirements.txt
 ```
+
+## Try the examples
+
+The repository includes the C1-046 étude as an example:
+
+- [`examples/demo.musicxml`](examples/demo.musicxml): the MusicXML input.
+- [`examples/demo_fingering.txt`](examples/demo_fingering.txt): its
+  PIG-format fingering file.
+
+To try the command-line workflow, run:
+
+```bash
+python3 convert_and_visualize.py --input_dir examples --output_dir output --midi
+```
+
+Compare `output/pig_txt/demo_fingering.txt` with the example TXT, inspect
+`output/validation/demo.validation.txt`, and open
+`output/visualizations/demo_fingering.html` in a browser. The optional MIDI is
+`output/midi/demo_fingering.mid`. With the current defaults, the example
+produces 331 notes and uses the 100 BPM tempo specified in the MusicXML file.
+
+To try the web app, start it as described below. Download the example MusicXML
+file from **Try an example**, select it, and choose **Convert and visualize**.
+The results page provides the TXT, validation report, and piano-roll preview.
+The same section provides the example TXT for an independent preview.
+The same steps apply to a deployed instance; a public URL has not been verified.
 
 ## Prepare Fingerings
 
@@ -127,7 +160,7 @@ Select one or many MusicXML files in the same upload. Each score keeps its own P
 
 - **Download all PIG TXT (ZIP)** bundles only converted score TXT files, without validation reports.
 - **Download all results (ZIP)** includes TXT files, validation reports, piano-roll HTML, and optional MIDI.
-- For a batch, the results table shows each score's status and individual downloads. Use **Score to preview** and **Show score**, or a row's **Preview** link, to switch the piano roll.
+- For a batch, the results table shows each file's status and individual downloads. Use **File to preview** and **Show piano roll**, or a row's **Preview** link, to switch the piano roll.
 
 A failed file does not stop the other scores. Names that would collide receive suffixes such as `_2` and `_3`; the results table shows the saved name. Settings apply to all uploaded files, with tempo detected separately for each score unless overridden. The upload size limit applies to the entire batch.
 
@@ -161,7 +194,17 @@ Start Command: gunicorn app:app
 
 On Render free instances, the app can spin down after inactivity and generated local files can disappear when the service restarts or spins down. Users should download results immediately. For long-term saved jobs, use persistent storage outside the app filesystem.
 
-Before publishing for the scientific community, choose a license and add citation metadata such as `CITATION.cff`.
+Before publishing, add citation metadata (such as
+`CITATION.cff`), a release version, and a permanent release archive or DOI if
+needed for the paper. Record the Python and dependency versions used for the
+paper's conversions; `requirements.txt` specifies minimum versions, not a
+locked environment.
+
+## License
+
+The software is available under the [MIT License](LICENSE). The example is based
+on the nineteenth-century C1-046 étude; the software license does not determine
+rights in a particular edition, transcription, or fingering annotation.
 
 ## One-Step Convert And Visualize
 
@@ -175,9 +218,9 @@ python3 convert_and_visualize.py \
 This writes to `./output` by default:
 
 ```text
-output/pig_txt/example.txt
-output/pig_txt/example.validation.txt
-output/visualizations/example.html
+output/pig_txt/example_fingering.txt
+output/validation/example.validation.txt
+output/visualizations/example_fingering.html
 ```
 
 Use `--output_dir data/output` if you want a different root output folder.
@@ -188,7 +231,7 @@ The command already processes all supported files directly inside the input fold
 python3 convert_and_visualize.py --input_dir data/musicxml --zip
 ```
 
-This adds `output/pig_txt.zip` containing only score TXT files. Validation reports remain alongside their TXT files in `output/pig_txt/`. Files with conflicting base names receive distinct suffixes so every score keeps its own outputs.
+This adds `output/pig_txt.zip` containing only score TXT files. Validation reports are stored separately in `output/validation/`. Files with conflicting base names receive distinct suffixes so every score keeps its own outputs.
 
 Add `--midi` when you also want a MIDI listening file:
 
@@ -197,6 +240,8 @@ python3 convert_and_visualize.py \
   --input_dir data/musicxml \
   --midi
 ```
+
+MIDI files are saved in `output/midi/`, separate from the HTML visualizations.
 
 ## Run Only The Converter
 
@@ -207,6 +252,9 @@ python3 convert_musicxml_to_pig.py \
   --input_dir data/musicxml \
   --output_dir data/pig_txt
 ```
+
+When running the converter directly, validation reports are saved in the
+`validation/` subfolder of the specified output directory.
 
 Useful options for the converter and pipeline:
 
@@ -242,11 +290,11 @@ provided by the source note.
 For each input file, the converter writes:
 
 ```text
-example.txt
-example.validation.txt
+example_fingering.txt
+validation/example.validation.txt
 ```
 
-The TXT file uses the same base filename as the MusicXML file.
+The TXT file uses the MusicXML base filename followed by `_fingering.txt`.
 
 ## Inspect Validation Reports
 
@@ -274,23 +322,25 @@ Use `visualize_pig_txt.py` directly when you already have a PIG fingering TXT fi
 
 ```bash
 python3 visualize_pig_txt.py \
-  --input examples/001-1_fingering.txt \
+  --input examples/demo_fingering.txt \
   --output_dir pig_visualizations
 ```
 
 This writes:
 
 ```text
-pig_visualizations/001-1_fingering.html
+pig_visualizations/demo_fingering.html
 ```
 
-Add `--midi` when you also want a playable MIDI file for quick listening checks. The HTML file keeps the piano-roll style from the local `piano_roll` templates and shows note timing, pitch, hand, and fingering labels. Right-hand labels stay positive, such as `4` or `4_1`, while left-hand labels preserve the PIG minus signs, such as `-4` or `-4_-1`. Finger colors are shared between hands, so `4` and `-4` use the same color while the sign identifies the hand.
+Add `--midi` to write a playable MIDI file in `pig_visualizations/midi/` for quick listening checks. The HTML file keeps the piano-roll style from the local `piano_roll` templates and shows note timing, pitch, hand, and fingering labels. Right-hand labels stay positive, such as `4` or `4_1`, while left-hand labels preserve the PIG minus signs, such as `-4` or `-4_-1`. Finger colors are shared between hands, so `4` and `-4` use the same color while the sign identifies the hand.
 
 
 ## Project Layout
 
 ```text
 app.py                         # Flask web UI
+web_results.py                 # Web job results and artifact metadata
+batch_outputs.py               # Batch output naming and ZIP downloads
 convert_and_visualize.py       # One-step MusicXML -> PIG TXT -> verifier HTML
 convert_musicxml_to_pig.py     # MusicXML folder -> PIG TXT files
 visualize_pig_txt.py           # PIG TXT -> piano-roll HTML verifier, optional MIDI
@@ -298,6 +348,6 @@ template_renderer.py           # Minimal Jinja2 renderer for the verifier
 piano_roll/                    # Template, CSS, and JS for the verifier HTML
 web/templates/                 # Flask page templates
 web/static/                    # Flask UI styles
-examples/                      # Small sample PIG TXT input
+examples/                      # Example MusicXML and PIG-format TXT files
 tests/                         # Unit tests for CLI tools and Flask app
 ```

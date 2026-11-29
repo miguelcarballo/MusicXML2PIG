@@ -22,7 +22,7 @@ from flask import (
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
-from batch_outputs import OutputNames, write_zip
+from batch_outputs import OutputNames, fingering_stem, write_zip
 from web_results import WebArtifact, WebFileResult, WebJobResult
 
 from convert_and_visualize import MusicXMLToPigPipeline, PipelineOptions
@@ -134,14 +134,14 @@ class WebJobService:
             renamed = source.with_name(stem + source.suffix)
             if renamed != source:
                 source.rename(renamed)
-            output_name = stem + ".txt"
+            output_name = fingering_stem(stem) + ".txt"
             result = MusicXMLToPigPipeline(PipelineOptions(
                 input_dir=file_input, output_dir=output_dir, **settings,
             )).run()
             report = result.reports[0]
             notes = report.converted_notes
             artifacts = self._pipeline_artifacts(job_dir, stem, settings["make_midi"])
-            preview = self._first_existing(job_dir, [f"output/visualizations/{stem}.html"])
+            preview = self._first_existing(job_dir, [f"output/visualizations/{fingering_stem(stem)}.html"])
             has_txt = any(a.label == "PIG TXT" for a in artifacts)
             status = "Converted" if notes else ("No converted notes" if has_txt else "Failed")
             messages = report.details + result.skipped_visualizations
@@ -169,6 +169,7 @@ class WebJobService:
         options = VisualizationOptions(
             input_file=source_file,
             output_dir=output_dir,
+            midi_output_dir=job_dir / "output" / "midi",
             make_midi=form.get("midi") == "on",
             make_html=True,
         )
@@ -227,13 +228,14 @@ class WebJobService:
         return target
 
     def _pipeline_artifacts(self, job_dir: Path, stem: str, include_midi: bool) -> list[WebArtifact]:
+        output_stem = fingering_stem(stem)
         candidates = [
-            WebArtifact("PIG TXT", f"output/pig_txt/{stem}.txt", "txt"),
-            WebArtifact("Validation report", f"output/pig_txt/{stem}.validation.txt", "txt"),
-            WebArtifact("Piano-roll HTML", f"output/visualizations/{stem}.html", "html"),
+            WebArtifact("PIG TXT", f"output/pig_txt/{output_stem}.txt", "txt"),
+            WebArtifact("Validation report", f"output/validation/{stem}.validation.txt", "txt"),
+            WebArtifact("Piano-roll HTML", f"output/visualizations/{output_stem}.html", "html"),
         ]
         if include_midi:
-            candidates.append(WebArtifact("MIDI", f"output/visualizations/{stem}.mid", "midi"))
+            candidates.append(WebArtifact("MIDI", f"output/midi/{output_stem}.mid", "midi"))
         return [artifact for artifact in candidates if (job_dir / artifact.relative_path).exists()]
 
     def _pig_visualizer_artifacts(
@@ -244,7 +246,7 @@ class WebJobService:
             WebArtifact("Piano-roll HTML", f"output/visualizations/{source_file.stem}.html", "html"),
         ]
         if include_midi:
-            candidates.append(WebArtifact("MIDI", f"output/visualizations/{source_file.stem}.mid", "midi"))
+            candidates.append(WebArtifact("MIDI", f"output/midi/{source_file.stem}.mid", "midi"))
         warnings = WebArtifact("Warnings", f"output/visualizations/{source_file.stem}.warnings.txt", "txt")
         candidates.append(warnings)
         return [artifact for artifact in candidates if (job_dir / artifact.relative_path).exists()]
@@ -307,6 +309,12 @@ def create_app(storage_root: Path | None = None) -> Flask:
     @app.get("/")
     def index():
         return render_template("index.html")
+
+    @app.get("/examples/<name>")
+    def example_file(name: str):
+        if name not in {"demo.musicxml", "demo_fingering.txt"}:
+            abort(404)
+        return send_from_directory(Path(app.root_path) / "examples", name, as_attachment=True)
 
     @app.post("/convert-musicxml")
     def convert_musicxml():

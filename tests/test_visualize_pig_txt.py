@@ -67,7 +67,7 @@ class PigVisualizerTest(unittest.TestCase):
                 )
             ).run()
 
-            self.assertTrue((output_dir / "piece.mid").exists())
+            self.assertTrue((output_dir / "midi" / "piece.mid").exists())
             self.assertTrue((output_dir / "piece.html").exists())
 
 

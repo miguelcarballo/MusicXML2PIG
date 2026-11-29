@@ -16,13 +16,13 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
 from music21 import converter, duration
 
-from batch_outputs import OutputNames
+from batch_outputs import OutputNames, fingering_stem, score_stem
 
 
 FINGER_RE = re.compile(r"^[1-5](?:_[1-5])?$")
@@ -40,6 +40,7 @@ class ConverterOptions:
     default_off_velocity: int = 64
     validate_only: bool = False
     missing_fingering: str = "zero"
+    validation_dir: Path | None = None
 
 
 @dataclass
@@ -62,6 +63,9 @@ class RawMusicXMLNote:
     measure_number: str
     dynamics: str | None = None
     end_dynamics: str | None = None
+    voice: str | None = None
+    tie_start: bool = False
+    tie_stop: bool = False
 
 
 @dataclass
@@ -101,6 +105,7 @@ class ValidationReport:
     invalid_finger_labels: int = 0
     chord_notes_without_individual_fingering: int = 0
     substitutions_detected: int = 0
+    tied_continuations_merged: int = 0
     tempo_used: float | None = None
     tempo_source: str = "unknown"
     details: list[str] = field(default_factory=list)
@@ -129,6 +134,7 @@ class ValidationReport:
                 f"{self.chord_notes_without_individual_fingering}"
             ),
             f"substitutions detected: {self.substitutions_detected}",
+            f"tied continuations merged: {self.tied_continuations_merged}",
             f"tempo used: {self.tempo_used:g} ({self.tempo_source})"
             if self.tempo_used is not None
             else f"tempo used: unknown ({self.tempo_source})",
@@ -376,6 +382,10 @@ class MusicXMLScoreParser:
 
         staff_text = MusicXMLTagHelper.child_text(note_element, "staff")
         staff = self._safe_int(staff_text)
+        ties = MusicXMLTagHelper.children_named(note_element, "tie")
+        if not ties:
+            ties = MusicXMLTagHelper.descendants_named(note_element, "tied")
+        tie_types = {element.get("type", "").lower() for element in ties}
         return RawMusicXMLNote(
             source_index=source_index,
             part_id=part_id,
@@ -393,6 +403,9 @@ class MusicXMLScoreParser:
             measure_number=measure_number,
             dynamics=note_element.get("dynamics"),
             end_dynamics=note_element.get("end-dynamics"),
+            voice=MusicXMLTagHelper.child_text(note_element, "voice"),
+            tie_start=bool(tie_types & {"start", "continue"}),
+            tie_stop=bool(tie_types & {"stop", "continue"}),
         )
 
     def _read_divisions(self, attributes: ET.Element, current: float) -> float:
@@ -500,7 +513,7 @@ class PigFingeringConverter:
     def convert_file(self, input_file: Path, output_stem: str | None = None) -> ValidationReport:
         """Convert one MusicXML file and write its TXT/report artifacts."""
 
-        report = ValidationReport(source_file=input_file, output_stem=output_stem or input_file.stem)
+        report = ValidationReport(source_file=input_file, output_stem=output_stem or score_stem(input_file.stem))
         try:
             root = read_musicxml_root(input_file)
             # Validate velocities ourselves so malformed values cannot make
@@ -532,7 +545,7 @@ class PigFingeringConverter:
 
         report.converted_notes = len(pig_notes)
         if not self.options.validate_only:
-            output_file = self.options.output_dir / f"{report.output_stem or input_file.stem}.txt"
+            output_file = self.options.output_dir / f"{fingering_stem(report.output_stem)}.txt"
             output_file.write_text(
                 "".join(f"{pig_note.to_line()}\n" for pig_note in pig_notes),
                 encoding="utf-8",
@@ -568,12 +581,14 @@ class PigFingeringConverter:
     ) -> list[PigNote]:
         pig_notes: list[PigNote] = []
 
+        report.total_notes = sum(not note.is_rest for note in raw_notes)
+        raw_notes = self._merge_ties(raw_notes, report)
+
         for raw_note in raw_notes:
             if raw_note.is_rest:
                 report.skipped_rests += 1
                 continue
 
-            report.total_notes += 1
             channel = self._channel_for(raw_note, report)
             if channel is None:
                 continue
@@ -609,6 +624,52 @@ class PigFingeringConverter:
             )
 
         return pig_notes
+
+    def _merge_ties(
+        self, raw_notes: Sequence[RawMusicXMLNote], report: ValidationReport
+    ) -> list[RawMusicXMLNote]:
+        """Combine explicitly tied, contiguous note heads into sounding events."""
+        merged: list[RawMusicXMLNote] = []
+        active: dict[tuple, list[RawMusicXMLNote]] = {}
+        for note in sorted(raw_notes, key=lambda item: (item.onset_quarters, item.source_index)):
+            if note.is_rest or note.pitch_name is None:
+                merged.append(note)
+                continue
+            key = (note.part_id, note.voice, note.staff, note.pitch_name)
+            candidates = active.get(key, [])
+            previous = next((item for item in candidates if math.isclose(
+                item.onset_quarters + item.duration_quarters, note.onset_quarters,
+                rel_tol=0.0, abs_tol=1e-7
+            )), None) if note.tie_stop else None
+            if previous is not None:
+                candidates.remove(previous)
+                previous.duration_quarters = (
+                    note.onset_quarters + note.duration_quarters - previous.onset_quarters
+                )
+                previous.end_dynamics = note.end_dynamics
+                report.tied_continuations_merged += 1
+                if note.fingering_label and note.fingering_label != previous.fingering_label:
+                    report.add_detail(self._note_detail(
+                        note, f"tied continuation fingering {note.fingering_label!r}; "
+                        f"retained starting fingering {previous.fingering_label!r}"
+                    ))
+                if note.tie_start:
+                    candidates.append(previous)
+            else:
+                if note.tie_stop:
+                    report.add_detail(self._note_detail(note, "unmatched tie stop"))
+                current = replace(note)
+                merged.append(current)
+                if note.tie_start:
+                    candidates.append(current)
+            if candidates:
+                active[key] = candidates
+            else:
+                active.pop(key, None)
+        for candidates in active.values():
+            for note in candidates:
+                report.add_detail(self._note_detail(note, "unmatched tie start"))
+        return merged
 
     def _note_velocity(
         self, value: str | None, default: int, attribute: str,
@@ -689,7 +750,9 @@ class PigFingeringConverter:
         return "_".join(f"-{finger}" for finger in label.split("_"))
 
     def _write_report(self, input_file: Path, report: ValidationReport) -> None:
-        report_file = self.options.output_dir / f"{report.output_stem or input_file.stem}.validation.txt"
+        report_dir = self.options.validation_dir or self.options.output_dir / "validation"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        report_file = report_dir / f"{report.output_stem or input_file.stem}.validation.txt"
         report_file.write_text(report.to_text(), encoding="utf-8")
 
     def _note_detail(self, raw_note: RawMusicXMLNote, message: str) -> str:
@@ -781,7 +844,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     converted_notes = sum(report.converted_notes for report in reports)
     print(
         f"Processed {converted_files} file(s); converted {converted_notes} note(s). "
-        f"Reports written to {options.output_dir}"
+        f"Reports written to {options.validation_dir or options.output_dir / 'validation'}"
     )
     return 0
 

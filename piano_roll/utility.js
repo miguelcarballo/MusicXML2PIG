@@ -17,7 +17,7 @@ function isBlackKey(midi) {
 
 function zoomIn()    { zoom *= 1.5; drawPianoRoll(); }
 function zoomOut()   { zoom /= 1.5; drawPianoRoll(); }
-function resetView() { zoom = 1.0;  drawPianoRoll(); }
+function resetView() { zoom = 1.0; drawPianoRoll(); focusFirstNotes(); }
 
 function renderStats(overrides, rankNum) {
     const container = document.getElementById('stats-container');

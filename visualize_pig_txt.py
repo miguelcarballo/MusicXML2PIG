@@ -93,6 +93,7 @@ class VisualizationOptions:
     title: str | None = None
     make_midi: bool = False
     make_html: bool = True
+    midi_output_dir: Path | None = None
 
 
 class PigTxtParser:
@@ -362,7 +363,9 @@ class PigVisualizationTool:
 
         stem = self.options.input_file.stem
         if self.options.make_midi:
-            MidiFileWriter().write(result.notes, self.options.output_dir / f"{stem}.mid")
+            midi_dir = self.options.midi_output_dir or self.options.output_dir / "midi"
+            midi_dir.mkdir(parents=True, exist_ok=True)
+            MidiFileWriter().write(result.notes, midi_dir / f"{stem}.mid")
         if self.options.make_html:
             html_doc = self.html_renderer.render(result.notes, self.options.input_file, self.options.title)
             (self.options.output_dir / f"{stem}.html").write_text(html_doc, encoding="utf-8")

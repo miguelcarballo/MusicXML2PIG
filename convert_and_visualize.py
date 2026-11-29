@@ -21,7 +21,7 @@ from convert_musicxml_to_pig import (
     ValidationReport,
     validate_options as validate_converter_options,
 )
-from batch_outputs import write_zip
+from batch_outputs import fingering_stem, write_zip
 from visualize_pig_txt import PigVisualizationTool, VisualizationOptions
 
 
@@ -42,15 +42,25 @@ class PipelineOptions:
 
     @property
     def pig_txt_dir(self) -> Path:
-        """Directory for PIG TXT files and validation reports."""
+        """Directory for PIG TXT files."""
 
         return self.output_dir / "pig_txt"
 
     @property
+    def validation_dir(self) -> Path:
+        """Directory for validation reports."""
+        return self.output_dir / "validation"
+
+    @property
     def visualization_dir(self) -> Path:
-        """Directory for piano-roll HTML and optional MIDI files."""
+        """Directory for piano-roll HTML files."""
 
         return self.output_dir / "visualizations"
+
+    @property
+    def midi_dir(self) -> Path:
+        """Directory for optional MIDI files."""
+        return self.output_dir / "midi"
 
 
 @dataclass
@@ -81,6 +91,7 @@ class MusicXMLToPigPipeline:
         converter_options = ConverterOptions(
             input_dir=self.options.input_dir,
             output_dir=self.options.pig_txt_dir,
+            validation_dir=self.options.validation_dir,
             tempo=self.options.tempo,
             fallback_tempo=self.options.fallback_tempo,
             default_on_velocity=self.options.default_on_velocity,
@@ -97,7 +108,7 @@ class MusicXMLToPigPipeline:
 
         self.options.visualization_dir.mkdir(parents=True, exist_ok=True)
         for report in reports:
-            pig_txt = self.options.pig_txt_dir / f"{report.output_stem or report.source_file.stem}.txt"
+            pig_txt = self.options.pig_txt_dir / f"{fingering_stem(report.output_stem)}.txt"
             if not report.output_written or not pig_txt.exists():
                 result.skipped_visualizations.append(
                     f"{report.source_file.name}: no PIG TXT file was created"
@@ -113,6 +124,7 @@ class MusicXMLToPigPipeline:
                 VisualizationOptions(
                     input_file=pig_txt,
                     output_dir=self.options.visualization_dir,
+                    midi_output_dir=self.options.midi_dir,
                     make_midi=self.options.make_midi,
                     make_html=self.options.make_html,
                 )
@@ -201,7 +213,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         validate_pipeline_options(options)
         result = MusicXMLToPigPipeline(options).run()
         if args.bundle_txt and not options.validate_only:
-            files = [options.pig_txt_dir / f"{r.output_stem or r.source_file.stem}.txt"
+            files = [options.pig_txt_dir / f"{fingering_stem(r.output_stem)}.txt"
                      for r in result.reports if r.output_written]
             files = [path for path in files if path.exists()]
             if files:
@@ -215,9 +227,12 @@ def main(argv: Iterable[str] | None = None) -> int:
         f"Processed {len(result.reports)} file(s); converted {result.converted_notes} note(s); "
         f"visualized {result.visualized_files} file(s)."
     )
-    print(f"PIG TXT/reports: {options.pig_txt_dir}")
-    if not options.validate_only and (options.make_html or options.make_midi):
+    print(f"PIG TXT: {options.pig_txt_dir}")
+    print(f"Validation reports: {options.validation_dir}")
+    if not options.validate_only and options.make_html:
         print(f"Visualizations: {options.visualization_dir}")
+    if not options.validate_only and options.make_midi:
+        print(f"MIDI files: {options.midi_dir}")
     if result.visualization_warnings:
         print(f"Visualization warnings: {result.visualization_warnings}")
     for skipped in result.skipped_visualizations:

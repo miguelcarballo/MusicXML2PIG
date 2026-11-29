@@ -144,5 +144,28 @@ pianoRollContainer.addEventListener('scroll', () => {
     labelsCanvas.style.transform = `translateY(${-pianoRollContainer.scrollTop}px)`;
 });
 
+function focusFirstNotes() {
+    if (!notes.length) return;
+    let firstOnset = Infinity;
+    let lowestPitch = Infinity;
+    let highestPitch = -Infinity;
+    for (const note of notes) {
+        if (note.onset < firstOnset) {
+            firstOnset = note.onset;
+            lowestPitch = highestPitch = note.pitch_midi;
+        } else if (note.onset === firstOnset) {
+            lowestPitch = Math.min(lowestPitch, note.pitch_midi);
+            highestPitch = Math.max(highestPitch, note.pitch_midi);
+        }
+    }
+    const centerPitch = (lowestPitch + highestPitch) / 2;
+    const centerY = canvas.height - 50 - (centerPitch - minPitch) * pixelsPerPitch
+        + (pixelsPerPitch - 2) / 2;
+    pianoRollContainer.scrollTop = Math.max(0, centerY - pianoRollContainer.clientHeight / 2);
+    pianoRollContainer.scrollLeft = Math.max(0, firstOnset * pixelsPerSecond * zoom - 30);
+    labelsCanvas.style.transform = `translateY(${-pianoRollContainer.scrollTop}px)`;
+}
+
 renderStats();
 drawPianoRoll();
+requestAnimationFrame(focusFirstNotes);

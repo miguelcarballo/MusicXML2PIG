@@ -3,10 +3,12 @@ import tempfile
 import textwrap
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 from convert_musicxml_to_pig import (
     ConverterOptions, PigFingeringConverter, read_musicxml_root,
+    RawMusicXMLNote, ValidationReport,
 )
 
 
@@ -174,6 +176,62 @@ def compressed_musicxml(xml: str) -> bytes:
 
 
 class ConverterTest(unittest.TestCase):
+    def test_ties_do_not_cross_voice_staff_or_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = ConverterOptions(input_dir=Path(tmp), output_dir=Path(tmp))
+            converter = PigFingeringConverter(options)
+            start = RawMusicXMLNote(
+                source_index=0, part_id="P1", part_name="Piano", part_index=0,
+                total_parts=1, onset_quarters=0, duration_quarters=1,
+                pitch_name="D4", midi_pitch=62, staff=1, fingering_label="2",
+                is_rest=False, is_chord_note=False, measure_number="1",
+                voice="1", tie_start=True,
+            )
+            for changes in ({"voice": "2"}, {"staff": 2}, {"onset_quarters": 2}):
+                with self.subTest(changes=changes):
+                    continuation = replace(start, source_index=1, onset_quarters=1,
+                                           tie_start=False, tie_stop=True)
+                    continuation = replace(continuation, **changes)
+                    report = ValidationReport(source_file=Path("piece.xml"))
+                    events = converter._merge_ties([start, continuation], report)
+                    self.assertEqual(len(events), 2)
+                    self.assertTrue(any("unmatched tie stop" in detail for detail in report.details))
+                    self.assertTrue(any("unmatched tie start" in detail for detail in report.details))
+
+    def test_ties_across_measures_form_one_event_but_repeated_notes_do_not(self) -> None:
+        for notation in (False, True):
+            for mode in ("zero", "skip"):
+                with self.subTest(notation=notation, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                    def note(ties: str, finger: str = "") -> str:
+                        marks = "".join(f'<tie type="{kind}"/>' for kind in ties.split())
+                        if notation:
+                            marks = "<notations>" + "".join(
+                                f'<tied type="{kind}"/>' for kind in ties.split()
+                            ) + (f'<technical><fingering>{finger}</fingering></technical>' if finger else "") + "</notations>"
+                            finger = ""
+                        return (f'<note><pitch><step>D</step><octave>4</octave></pitch>'
+                                f'<duration>1</duration>{marks}<voice>1</voice><type>quarter</type><staff>1</staff>'
+                                + (f'<notations><technical><fingering>{finger}</fingering></technical></notations>' if finger else "")
+                                + '</note>')
+                    xml = ('<score-partwise version="3.1"><part-list><score-part id="P1">'
+                           '<part-name>Piano</part-name></score-part></part-list><part id="P1">'
+                           '<measure number="1"><attributes><divisions>1</divisions></attributes>'
+                           + note('start', '2') + '</measure><measure number="2">'
+                           + note('stop start') + '</measure><measure number="3">'
+                           + note('stop') + note('', '4') + '</measure></part></score-partwise>')
+                    input_dir, output_dir = Path(tmp) / "in", Path(tmp) / "out"
+                    input_dir.mkdir()
+                    (input_dir / "piece.musicxml").write_text(xml, encoding="utf-8")
+                    report = PigFingeringConverter(ConverterOptions(
+                        input_dir=input_dir, output_dir=output_dir, missing_fingering=mode
+                    )).convert_directory()[0]
+                    self.assertEqual(report.tied_continuations_merged, 2)
+                    self.assertEqual(report.notes_missing_fingering, 0)
+                    self.assertEqual((output_dir / "piece_fingering.txt").read_text().splitlines(), [
+                        '0 0.000000 1.500000 D4 64 64 0 2',
+                        '1 1.500000 2.000000 D4 64 64 0 4',
+                    ])
+
     def test_note_velocities_are_converted_independently_with_defaults(self) -> None:
         cases = [
             ('dynamics="100" end-dynamics="50"', (90, 45)),
@@ -201,7 +259,7 @@ class ConverterTest(unittest.TestCase):
                         default_on_velocity=81, default_off_velocity=23,
                     )).convert_directory()[0]
                     self.assertEqual(report.converted_notes, 3)
-                    rows = (output_dir / "piece.txt").read_text().splitlines()
+                    rows = (output_dir / "piece_fingering.txt").read_text().splitlines()
                     self.assertEqual(tuple(map(int, rows[0].split()[4:6])), expected)
                     # Other chord notes do not inherit this note's velocities.
                     self.assertEqual(rows[1].split()[4:6], ["81", "23"])
@@ -221,7 +279,7 @@ class ConverterTest(unittest.TestCase):
                     input_dir=input_dir, output_dir=output_dir,
                 )).convert_directory()[0]
                 self.assertEqual(report.converted_notes, 3, report.details)
-                row = (output_dir / "piece.txt").read_text().splitlines()[0]
+                row = (output_dir / "piece_fingering.txt").read_text().splitlines()[0]
                 self.assertEqual(row.split()[4:6], ["64", "45"])
                 self.assertTrue(any("invalid dynamics" in detail for detail in report.details))
 
@@ -238,7 +296,7 @@ class ConverterTest(unittest.TestCase):
                 input_dir=input_dir, output_dir=output_dir, default_off_velocity=37,
             )).convert_directory()[0]
             self.assertEqual(report.converted_notes, 3)
-            row = (output_dir / "piece.txt").read_text().splitlines()[0]
+            row = (output_dir / "piece_fingering.txt").read_text().splitlines()[0]
             self.assertEqual(row.split()[4:6], ["90", "37"])
             self.assertTrue(any("invalid end-dynamics" in d for d in report.details))
 
@@ -260,8 +318,8 @@ class ConverterTest(unittest.TestCase):
                 self.assertEqual(reports[0].tempo_used, reports[1].tempo_used)
                 self.assertEqual(reports[0].tempo_source, reports[1].tempo_source)
                 self.assertEqual(
-                    (output_dir / "compressed.txt").read_text(),
-                    (output_dir / "plain.txt").read_text(),
+                    (output_dir / "compressed_fingering.txt").read_text(),
+                    (output_dir / "plain_fingering.txt").read_text(),
                 )
 
     def test_mxl_missing_primary_score_has_clear_error(self) -> None:
@@ -294,7 +352,7 @@ class ConverterTest(unittest.TestCase):
             self.assertEqual(reports[0].skipped_rests, 1)
             self.assertEqual(reports[0].substitutions_detected, 1)
 
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(
                 output_lines,
                 [
@@ -318,8 +376,8 @@ class ConverterTest(unittest.TestCase):
             )
             PigFingeringConverter(options).convert_directory()
 
-            self.assertFalse((output_dir / "piece.txt").exists())
-            self.assertTrue((output_dir / "piece.validation.txt").exists())
+            self.assertFalse((output_dir / "piece_fingering.txt").exists())
+            self.assertTrue((output_dir / "validation" / "piece.validation.txt").exists())
 
     def test_missing_fingering_defaults_to_zero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,7 +396,7 @@ class ConverterTest(unittest.TestCase):
 
             self.assertEqual(report.notes_missing_fingering, 1)
             self.assertEqual(report.chord_notes_without_individual_fingering, 1)
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertIn("1 0.000000 0.500000 E4 64 64 0 0", output_lines)
 
     def test_invalid_fingering_is_unknown_or_skipped(self) -> None:
@@ -353,7 +411,7 @@ class ConverterTest(unittest.TestCase):
                     input_dir=input_dir, output_dir=output_dir, missing_fingering=mode
                 )).convert_directory()[0]
                 self.assertEqual(report.invalid_finger_labels, 1)
-                output = (output_dir / "piece.txt").read_text(encoding="utf-8")
+                output = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8")
                 self.assertEqual(" E4 64 64 0 0" in output, mode == "zero")
                 self.assertEqual(" E4 " in output, mode == "zero")
 
@@ -372,7 +430,7 @@ class ConverterTest(unittest.TestCase):
 
             self.assertEqual(report.tempo_used, 60.0)
             self.assertEqual(report.tempo_source, "MusicXML")
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(output_lines[2], "2 1.000000 2.000000 C3 64 64 1 -3_-1")
 
     def test_uses_musicxml_metronome_tempo_when_sound_tempo_is_absent(self) -> None:
@@ -390,7 +448,7 @@ class ConverterTest(unittest.TestCase):
 
             self.assertEqual(report.tempo_used, 60.0)
             self.assertEqual(report.tempo_source, "MusicXML")
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(output_lines[2], "2 1.000000 2.000000 C3 64 64 1 -3_-1")
 
     def test_uses_musicxml_dotted_metronome_tempo(self) -> None:
@@ -408,7 +466,7 @@ class ConverterTest(unittest.TestCase):
 
             self.assertEqual(report.tempo_used, 60.0)
             self.assertEqual(report.tempo_source, "MusicXML")
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(output_lines[2], "2 1.000000 2.000000 C3 64 64 1 -3_-1")
 
     def test_tempo_option_overrides_musicxml_tempo(self) -> None:
@@ -426,7 +484,7 @@ class ConverterTest(unittest.TestCase):
 
             self.assertEqual(report.tempo_used, 120.0)
             self.assertEqual(report.tempo_source, "--tempo override")
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(output_lines[2], "2 0.500000 1.000000 C3 64 64 1 -3_-1")
 
     def test_infers_hands_from_two_part_exports_without_staff_tags(self) -> None:
@@ -442,7 +500,7 @@ class ConverterTest(unittest.TestCase):
             report = PigFingeringConverter(options).convert_directory()[0]
 
             self.assertEqual(report.ambiguous_staff_hand, 0)
-            output_lines = (output_dir / "piece.txt").read_text(encoding="utf-8").splitlines()
+            output_lines = (output_dir / "piece_fingering.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(
                 output_lines,
                 [

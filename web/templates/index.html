@@ -6,21 +6,26 @@
         <h1>MusicXML2PIG</h1>
         <p class="intro-subtitle">Piano fingering data tool</p>
     </div>
-    <p class="intro-copy">MusicXML2PIG converts note events and fingering annotations from MusicXML files into text files compatible with the Piano Fingering (PIG) Dataset format. Conversion also produces validation reports and piano-roll visualizations. Existing PIG-format text files can be visualized independently.</p>
+    <p class="intro-copy">MusicXML2PIG converts note events and fingering annotations from MusicXML files into text files compatible with the <a href="https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/" target="_blank" rel="noopener noreferrer">Piano Fingering (PIG) Dataset</a> format. Conversion also produces validation reports and piano-roll visualizations. Existing PIG-format text files can be visualized independently.</p>
 </section>
 
 {% if error %}
 <div class="alert">{{ error }}</div>
 {% endif %}
 
-<section class="format-note" aria-labelledby="pig-format-title">
-    <h2 id="pig-format-title">Output format</h2>
+<details class="format-note">
+    <summary>Output format details</summary>
     <div class="format-copy">
         <p>Each line represents one note in the eight-column PIG Dataset text format:</p>
         <code>note_id onset_time offset_time spelled_pitch onset_velocity offset_velocity channel finger_number</code>
-        <p class="reference-link"><a href="https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/" target="_blank" rel="noopener noreferrer">About the PIG Dataset ↗</a></p>
     </div>
-</section>
+</details>
+
+<details class="example-note">
+    <summary>Try an example</summary>
+    <p>Download an example file, then upload it using the corresponding form below.</p>
+    <p><a href="{{ url_for('example_file', name='demo.musicxml') }}">MusicXML example</a> <span aria-hidden="true">·</span> <a href="{{ url_for('example_file', name='demo_fingering.txt') }}">PIG-format TXT example</a></p>
+</details>
 
 <section class="tool-grid">
     <form class="tool-panel" action="{{ url_for('convert_musicxml') }}" method="post" enctype="multipart/form-data">

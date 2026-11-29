@@ -89,11 +89,9 @@ h2 { font-size: 22px; }
     line-height: 1.55;
 }
 
+.intro-copy a { color: var(--accent-dark); }
+
 .format-note {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 12px;
-    align-items: start;
     margin-bottom: 22px;
     padding: 20px;
     border: 1px solid var(--line);
@@ -101,6 +99,9 @@ h2 { font-size: 22px; }
     background: rgba(255, 255, 255, 0.74);
     box-shadow: 0 14px 36px rgba(26, 40, 61, 0.06);
 }
+
+.format-note summary { cursor: pointer; font-size: 19px; font-weight: 700; }
+.format-note[open] .format-copy { margin-top: 12px; }
 
 .format-copy {
     display: grid;
@@ -112,6 +113,17 @@ h2 { font-size: 22px; }
 }
 
 .format-copy p { margin: 0; }
+
+.example-note {
+    margin-bottom: 22px;
+    padding: 18px 20px;
+    border-left: 3px solid var(--accent);
+    background: rgba(255, 255, 255, 0.74);
+}
+
+.example-note summary { cursor: pointer; font-size: 19px; font-weight: 700; }
+.example-note p { margin: 8px 0 0; color: var(--muted); line-height: 1.45; }
+.example-note a { color: var(--accent-dark); font-weight: 700; }
 
 .reference-link a {
     color: var(--accent-dark);
