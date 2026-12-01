@@ -1,5 +1,9 @@
 # MusicXML to PIG Fingering TXT
 
+> **Peer-review notice:** This repository is provided for peer review and
+> contains the same materials as the version intended for release. A link to
+> the official version will be added if the work is accepted for publication.
+
 This tool converts MusicXML files into symbolic piano
 fingering TXT files compatible with the PIG Dataset fingering text format.
 Explicitly tied, contiguous notes of the same pitch, part, staff, and voice
